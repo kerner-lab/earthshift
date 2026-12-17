@@ -48,6 +48,8 @@ class GalileoEncoder(nn.Module):
                  patch_size: int = GALILEO_PATCH_SIZE, month: int = GALILEO_MONTH):
         super().__init__()
         self.backbone = backbone
+        # Recompute encoder block activations in backward (memory only, results unchanged)
+        self.backbone.grad_checkpointing = True
         self.embed_dim = backbone.embedding_size
         self.patch_size = patch_size
         self.month = month

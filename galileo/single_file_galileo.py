@@ -11,6 +11,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import torch.utils.checkpoint
 from einops import rearrange, repeat
 from torch import Tensor, vmap
 from torch.jit import Final
@@ -986,6 +987,12 @@ class Encoder(GalileoBase):
             # still linear projections
             exited_tokens, _, _ = self.remove_masked_tokens(exited_tokens, m >= 1)
 
+        # we take the inverse of the mask because a value
+        # of True indicates the value *should* take part in
+        # attention. If no token is padded the mask is all True and has no effect:
+        # pass None instead, so attention does not build a [B, heads, N, N] mask per layer
+        attn_mask = ~new_m.bool() if new_m.bool().any() else None
+
         for i_blk, blk in enumerate(self.blocks):
             if (exit_after is not None) and ((i_blk + 1) > exit_after):
                 # if exit_after is N, then we exit after the Nth layer
@@ -1003,10 +1010,12 @@ class Encoder(GalileoBase):
                     other=exited_tokens.detach(),
                 )
 
-            # we take the inverse of the mask because a value
-            # of True indicates the value *should* take part in
-            # attention
-            x = blk(x=x, y=None, attn_mask=~new_m.bool())
+            if getattr(self, "grad_checkpointing", False) and self.training and torch.is_grad_enabled():
+                # recompute block activations in backward instead of storing them;
+                # same outputs and gradients, RNG state (drop path) is preserved
+                x = torch.utils.checkpoint.checkpoint(blk, x, None, attn_mask, use_reentrant=False)
+            else:
+                x = blk(x=x, y=None, attn_mask=attn_mask)
 
         if exit_ids_seq is not None:
             assert exited_tokens is not None
